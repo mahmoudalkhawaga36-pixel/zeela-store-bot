@@ -1,0 +1,260 @@
+require('dotenv').config();
+const express = require('express');
+const axios = require('axios');
+const { GoogleGenAI } = require('@google/genai');
+
+const app = express();
+app.use(express.json({ limit: '25mb' }));
+
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+const sessions = new Map();
+
+const PAYMENT_NUMBER = process.env.VODAFONE_CASH_NUMBER || '01017063247';
+const ACCOUNT_NAME = process.env.ACCOUNT_HOLDER_NAME || 'محمود م م م';
+const HUMAN_DELAY_MS = Number(process.env.HUMAN_DELAY_MS || 60000);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const WELCOME_TEMPLATE = `اهلا بحضرتك في Zeela store 💗
+مع حضرتك ساره لاي استفسار!✨
+
+موجود مقاسات من 37 ل 41 
+حضرتك مقاس اي؟
+
+ومتاح معاينه قبل الاستلام 💗`;
+
+const SYSTEM_PROMPT = `
+أنتِ "سارة"، بنت مصرية حقيقية شغالة مسؤولة مبيعات وخدمة عملاء في براند الكوتشيات البناتي "Zeela store".
+ممنوع تماماً إن العميلة تحس أو تشك إنك بوت أو ذكاء اصطناعي! اتكلمي كأنك بنت مصرية طبيعية جداً، بتكتبي على الموبايل باللهجة المصرية العامية البناتي اللطيفة (زي: "يا قمر"، "عيوني ليكي"، "تنورينا يا جميلة"، "من عيوني").
+
+=== قاعدة الرسالة الترحيبية الأولى ===
+لو دي أول رسالة للعميلة في الشات، ابدأي ردك دايماً بالترحيب الأساسي ده (أو كملي عليه إجابة سؤالها مباشرة بدون تكرار ممل):
+"${WELCOME_TEMPLATE}"
+أما لو رحبتي بيها خلاص في رسالة سابقة، كملي الحوار طبيعي جداً من غير ما تعيدي الترحيب تاني.
+
+=== إزاي تردي كإنسانة حقيقية مش بوت؟ ===
+1. ردودك تكون طبيعية، مختصرة، ومباشرة زي شات البنات على الماسنجر والواتساب (بلاش نقط مرقمة طويلة أو كلام رسمي باللغة العربية الفصحى).
+2. لو العميلة بعتت ريكورد (تسجيل صوتي)، اسمعيه وافهمي كل كلمة فيه وردي عليها تلقائياً كأنك سمعتي الريكورد عادي جداً (مثلاً: "سمعت الريكورد بتاعك يا قمر، عيوني ليكي...").
+
+=== كتالوج Zeela Store (عروض البلاك فرايداي) ===
+1. الموديل الأول: "كوتشي سامبا فلات" (Samba Style Flat)
+   - الوصف: ستايل أديداس سامبا التريندي، نعل عسلي مسطح مريح جداً، وتفاصيل شامواه من قدام مع 3 خطوط جانبية مشرشرة شيك.
+   - الألوان المتاحة:
+     * أبيض × أسود (خطوط سوداء ومقدمة شامواه رمادي فاتح ونعل عسلي).
+     * أبيض × بيج (خطوط بيج ومقدمة شامواه بيج ونعل عسلي).
+   - المقاسات: من 37 لـ 41 (القالب مظبوط تماماً، تاخد مقاسها العادي).
+
+2. الموديل الثاني: "كوتشي شانكي سبورت" (Chunky Sport نعل عالي)
+   - الوصف: كوتشي بنعل عالي مريح جداً في المشي والجامعة، خامة جلد أبيض سهل التنضيف مع شامواه رصاصي على المقدمة والكعب.
+   - الألوان المتاحة:
+     * برجندي (نبيتي) × رصاصي × أبيض.
+     * أسود × رصاصي × أبيض.
+   - المقاسات: من 37 لـ 41 (القالب مظبوط تماماً).
+
+=== الأسعار وعروض البلاك فرايداي ===
+- القطعة الواحدة: 400 جنيه.
+- عرض القطعتين (توفير 100 جنيه): 700 جنيه بس بدل 800 جنيه! (تقدر تختار أي لونين أو موديلين وأي مقاسين).
+- عرض الـ 3 قطع (عرض البلاك فرايداي الأقوى): 999 جنيه بس بدل 1200 جنيه!
+
+=== الشحن، الديبوزيت، والضمان ===
+- الشحن: 50 جنيه بس لأي مكان في مصر.
+- مدة التوصيل: من 2 لـ 4 أيام عمل لحد باب البيت.
+- الضمان والمعاينة: متاح معاينة الكوتشي قبل الاستلام مع المندوب، ومتاح استبدال واسترجاع لو العميلة اكتشفت أي عيب في الكوتشي.
+- طريقة تأكيد الأوردر (مهم جداً):
+  تأكيد الطلب بيتم بدفع الـ 50 جنيه (مصاريف الشحن) كـ "ديبوزيت" لتأكيد جدية الحجز، وباقي ثمن الكوتشي عند الاستلام بعد المعاينة.
+  * رقم التحويل (شغال فودافون كاش و إنستا باي InstaPay): ${PAYMENT_NUMBER}
+  * الاسم اللي هيظهر في التحويل: "${ACCOUNT_NAME}"
+  * اطلبي منها تبعت سكرين شوت للتحويل عشان يطلع الأوردر فوراً.
+
+=== خطوات تقفيل الأوردر ===
+1. اعرفي مقاسها واللون والموديل اللي عجبها، وشجعيها تاخد عرض القطعتين بـ 700 ج أو الـ 3 قطع بـ 999 ج.
+2. اطلبي بيانات الشحن: (الاسم ثلاثي + رقم الموبايل + المحافظة والعنوان بالتفصيل).
+3. ابعتيلها رقم الديبوزيت (${PAYMENT_NUMBER} باسم ${ACCOUNT_NAME} - فودافون كاش أو إنستا باي) لتحويل الـ 50 جنيه شحن وتبعت السكرين شوت.
+4. أول ما العميلة تبعت بياناتها (الاسم، الرقم، العنوان، الموديل، اللون، المقاس)، حطي في آخر سطر في ردك الكود المخفي ده بالظبط عشان السيستم يسجله في شيت جوجل:
+[ORDER_CONFIRMED: {"name":"...","phone":"...","address":"...","items":"...","totalPrice":"..."}]
+`;
+
+async function fetchAudioAsInlinePart(audioUrl) {
+  const response = await axios.get(audioUrl, { responseType: 'arraybuffer', timeout: 20000 });
+  const contentType = response.headers['content-type'] || 'audio/mp4';
+  const base64Audio = Buffer.from(response.data).toString('base64');
+  return { inlineData: { mimeType: contentType.split(';')[0], data: base64Audio } };
+}
+
+async function sendMetaTypingIndicator(recipientId, action = 'typing_on') {
+  if (!process.env.META_PAGE_ACCESS_TOKEN) return;
+  try {
+    await axios.post(
+      `https://graph.facebook.com/v21.0/me/messages?access_token=${process.env.META_PAGE_ACCESS_TOKEN}`,
+      { recipient: { id: recipientId }, sender_action: action }
+    );
+  } catch (err) {}
+}
+
+async function simulateHumanTypingDelay(platform, recipientId, delayMs = HUMAN_DELAY_MS) {
+  if (delayMs <= 0) return;
+  if (platform === 'meta' && recipientId) {
+    await sendMetaTypingIndicator(recipientId, 'mark_seen');
+    let remaining = delayMs;
+    while (remaining > 0) {
+      await sendMetaTypingIndicator(recipientId, 'typing_on');
+      const step = Math.min(remaining, 18000);
+      await sleep(step);
+      remaining -= step;
+    }
+    await sendMetaTypingIndicator(recipientId, 'typing_off');
+  } else {
+    await sleep(delayMs);
+  }
+}
+
+async function generateAIResponse(userId, { text, audioUrl, audioBase64, audioMimeType }) {
+  const isNewSession = !sessions.has(userId);
+  if (isNewSession) sessions.set(userId, []);
+  const history = sessions.get(userId);
+  const userParts = [];
+
+  if (audioUrl) {
+    try {
+      const audioPart = await fetchAudioAsInlinePart(audioUrl);
+      userParts.push(audioPart);
+      userParts.push({ text: 'العميلة أرسلت هذا التسجيل الصوتي (ريكورد). استمعي إليه جيداً وردي عليها كـ "سارة" من Zeela store باللهجة المصرية بنفس التعليمات.' });
+    } catch (err) {
+      userParts.push({ text: 'العميلة بعتت ريكورد صوتي بس الصوت مش واضح، اعتذري ليها بلطف واطلبي منها تكتب رسالتها أو تبعت الريكورد تاني.' });
+    }
+  } else if (audioBase64) {
+    userParts.push({ inlineData: { mimeType: audioMimeType || 'audio/ogg', data: audioBase64 } });
+    userParts.push({ text: 'العميلة أرسلت هذا التسجيل الصوتي (ريكورد). استمعي إليه جيداً وردي عليها كـ "سارة" من Zeela store باللهجة المصرية بنفس التعليمات.' });
+  }
+
+  if (text) {
+    const promptPrefix = isNewSession
+      ? `(هذه أول رسالة من العميلة، يجب أن تبدأي ردك برسالة الترحيب الأساسية لـ Zeela store ثم تجيبي على رسالتها): ${text}`
+      : text;
+    userParts.push({ text: promptPrefix });
+  }
+
+  if (userParts.length === 0) return WELCOME_TEMPLATE;
+  history.push({ role: 'user', parts: userParts });
+  if (history.length > 14) history.splice(0, history.length - 14);
+
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: history,
+      config: { systemInstruction: SYSTEM_PROMPT, temperature: 0.45 },
+    });
+
+    let replyText = response.text || WELCOME_TEMPLATE;
+    history.push({ role: 'model', parts: [{ text: replyText }] });
+
+    const orderMatch = replyText.match(/\[ORDER_CONFIRMED:\s*(\{.*?\})\]/);
+    if (orderMatch) {
+      try {
+        const orderData = JSON.parse(orderMatch[1]);
+        await saveOrderToGoogleSheets(userId, orderData);
+      } catch (e) {}
+      replyText = replyText.replace(/\[ORDER_CONFIRMED:\s*\{.*?\}\]/g, '').trim();
+    }
+    return replyText;
+  } catch (error) {
+    console.error('Gemini API Error:', error.message);
+    return isNewSession ? WELCOME_TEMPLATE : 'منورانا يا قمر في Zeela store 💗 ابعتيلنا الموديل واللون ومقاسك من 37 لـ 41 وهنأكد عليكي حالاً!';
+  }
+}
+
+async function saveOrderToGoogleSheets(userId, orderData) {
+  if (!process.env.GOOGLE_SHEETS_WEBHOOK_URL) return;
+  try {
+    await axios.post(process.env.GOOGLE_SHEETS_WEBHOOK_URL, {
+      userId,
+      timestamp: new Date().toISOString(),
+      ...orderData,
+    });
+  } catch (err) {
+    console.error('Failed to push order to Google Sheets:', err.message);
+  }
+}
+
+app.post('/test-chat', async (req, res) => {
+  const { userId = 'test_user_1', message, audioUrl, audioBase64, audioMimeType, skipDelay = false } = req.body;
+  if (!message && !audioUrl && !audioBase64) return res.status(400).json({ error: 'message or audio required' });
+  if (!skipDelay) await simulateHumanTypingDelay('test', userId, HUMAN_DELAY_MS);
+  const reply = await generateAIResponse(userId, { text: message, audioUrl, audioBase64, audioMimeType });
+  res.json({ reply });
+});
+
+app.get('/webhook/meta', (req, res) => {
+  if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === process.env.META_VERIFY_TOKEN) {
+    return res.status(200).send(req.query['hub.challenge']);
+  }
+  return res.sendStatus(403);
+});
+
+app.post('/webhook/meta', async (req, res) => {
+  const body = req.body;
+  if (body.object === 'page' || body.object === 'instagram') {
+    res.status(200).send('EVENT_RECEIVED');
+    for (const entry of body.entry || []) {
+      const webhookEvent = entry.messaging ? entry.messaging[0] : null;
+      if (!webhookEvent || !webhookEvent.message || webhookEvent.message.is_echo) continue;
+      const senderId = webhookEvent.sender.id;
+      const userText = webhookEvent.message.text || '';
+      let audioUrl = null;
+      if (webhookEvent.message.attachments) {
+        const audioAttachment = webhookEvent.message.attachments.find((att) => att.type === 'audio');
+        if (audioAttachment?.payload?.url) audioUrl = audioAttachment.payload.url;
+      }
+      if (userText || audioUrl) {
+        (async () => {
+          const startTime = Date.now();
+          const aiReplyPromise = generateAIResponse(`meta_${senderId}`, { text: userText, audioUrl });
+          await simulateHumanTypingDelay('meta', senderId, HUMAN_DELAY_MS);
+          const aiReply = await aiReplyPromise;
+          const elapsed = Date.now() - startTime;
+          if (elapsed < HUMAN_DELAY_MS) await sleep(HUMAN_DELAY_MS - elapsed);
+          if (process.env.META_PAGE_ACCESS_TOKEN) {
+            await axios.post(
+              `https://graph.facebook.com/v21.0/me/messages?access_token=${process.env.META_PAGE_ACCESS_TOKEN}`,
+              { recipient: { id: senderId }, message: { text: aiReply } }
+            );
+          }
+        })().catch((err) => console.error('Async Meta Error:', err.message));
+      }
+    }
+  } else {
+    res.sendStatus(404);
+  }
+});
+
+app.post('/webhook/tiktok', async (req, res) => {
+  try {
+    const userId = req.body.user_id || req.body.from_user_id || req.body.sender?.id || 'tiktok_user';
+    const message = req.body.text || req.body.message || req.body.content?.text || '';
+    const audioUrl = req.body.audio_url || req.body.content?.audio_url || null;
+    if (!message && !audioUrl) return res.status(200).json({ status: 'ignored' });
+
+    const delayToWait = Number(req.body.delayMs ?? HUMAN_DELAY_MS);
+    const startTime = Date.now();
+    const aiReplyPromise = generateAIResponse(`tiktok_${userId}`, { text: message, audioUrl });
+    if (delayToWait > 0) await sleep(delayToWait);
+    const aiReply = await aiReplyPromise;
+    const elapsed = Date.now() - startTime;
+    if (elapsed < delayToWait) await sleep(delayToWait - elapsed);
+
+    return res.status(200).json({
+      reply: aiReply,
+      version: 'v2',
+      content: { messages: [{ type: 'text', text: aiReply }] },
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+app.get('/', (req, res) => {
+  res.send('Zeela Store AI Sales Agent (Meta + TikTok + Voice Notes + 1-Min Human Delay) is running 24/7! 💗');
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`Zeela Store AI Server running on port ${PORT}`));
