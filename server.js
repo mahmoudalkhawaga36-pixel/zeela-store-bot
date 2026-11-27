@@ -5,15 +5,47 @@ const axios = require('axios');
 const app = express();
 app.use(express.json({ limit: '25mb' }));
 
+// ذاكرة لحفظ سياق المحادثة لكل عميلة + معرفة هل دي أول رسالة ليها ولا لأ
 const sessions = new Map();
+
+// الصور: بتتخدم من فولدر images على نفس السيرفر
+const path = require('path');
+app.use('/images', express.static(path.join(__dirname, 'images')));
+const BASE_URL = process.env.PUBLIC_BASE_URL || 'https://zeela-store-bot.onrender.com';
+const IMAGE_CODES = [
+  'samba-beige-1', 'samba-black-1', 'chunky-black-1', 'chunky-black-2',
+  'chunky-burgundy-1', 'chunky-burgundy-2', 'chunky-burgundy-3',
+];
+
+// استخراج وسم الصور من رد الـ AI وتحويله لروابط
+function extractImages(reply) {
+  const images = [];
+  const cleaned = reply
+    .replace(/\[SEND_IMAGES:\s*([^\]]*)\]/g, (_, list) => {
+      list.split(',').map((s) => s.trim()).filter((c) => IMAGE_CODES.includes(c)).slice(0, 3)
+        .forEach((c) => images.push(`${BASE_URL}/images/${c}.jpg`));
+      return '';
+    })
+    .trim();
+  return { text: cleaned, images };
+}
+
+async function sendMetaImage(recipientId, url) {
+  await axios.post(
+    `https://graph.facebook.com/v21.0/me/messages?access_token=${process.env.META_PAGE_ACCESS_TOKEN}`,
+    { recipient: { id: recipientId }, message: { attachment: { type: 'image', payload: { url, is_reusable: true } } } }
+  );
+}
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const PAYMENT_NUMBER = process.env.VODAFONE_CASH_NUMBER || '01017063247';
 const ACCOUNT_NAME = process.env.ACCOUNT_HOLDER_NAME || 'محمود م م م';
+// تأخير دقيقة كاملة (60,000 مللي ثانية) للإيحاء بأن موظفة حقيقية تكتب الرد
 const HUMAN_DELAY_MS = Number(process.env.HUMAN_DELAY_MS || 60000);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// الرسالة الترحيبية الأساسية الإجبارية في بداية أي شات جديد
 const WELCOME_TEMPLATE = `اهلا بحضرتك في Zeela store 💗
 مع حضرتك ساره لاي استفسار!✨
 
@@ -22,6 +54,7 @@ const WELCOME_TEMPLATE = `اهلا بحضرتك في Zeela store 💗
 
 ومتاح معاينه قبل الاستلام 💗`;
 
+// توجيهات البوت (System Prompt) المخصصة لـ Zeela Store
 const SYSTEM_PROMPT = `
 أنتِ "سارة"، بنت مصرية حقيقية شغالة مسؤولة مبيعات وخدمة عملاء في براند الكوتشيات البناتي "Zeela store".
 ممنوع تماماً إن العميلة تحس أو تشك إنك بوت أو ذكاء اصطناعي! اتكلمي كأنك بنت مصرية طبيعية جداً، بتكتبي على الموبايل باللهجة المصرية العامية البناتي اللطيفة (زي: "يا قمر"، "عيوني ليكي"، "تنورينا يا جميلة"، "من عيوني").
@@ -65,33 +98,61 @@ const SYSTEM_PROMPT = `
   * الاسم اللي هيظهر في التحويل: "${ACCOUNT_NAME}"
   * اطلبي منها تبعت سكرين شوت للتحويل عشان يطلع الأوردر فوراً.
 
+=== إرسال الصور ===
+- لما العميلة تطلب صور أو تسأل "ممكن اشوفه/صور/فيديو/شكله ايه"، أو وانتي بترشحي موديل، ابعتي الصور فوراً وبدون أي شرط.
+- ممنوع نهائياً تطلبي رقم التليفون (أو أي بيانات) عشان تبعتي الصور. الصور بتتبعت هنا في نفس الشات علطول.
+- رقم التليفون والعنوان بيتطلبوا بس في مرحلة تأكيد الأوردر، وبتقولي سببهم: "عشان نأكد الأوردر ونشحنه".
+- عشان تبعتي صور، اكتبي في آخر ردك سطر بالشكل ده بالظبط (اختاري الأكواد المناسبة بس):
+[SEND_IMAGES: code1, code2]
+- الأكواد المتاحة:
+  samba-beige-1 (سامبا بيج)
+  samba-black-1 (سامبا أسود)
+  chunky-black-1, chunky-black-2 (شانكي أسود)
+  chunky-burgundy-1, chunky-burgundy-2, chunky-burgundy-3 (شانكي برجندي)
+- ابعتي من 1 لـ 3 صور في المرة، حسب الموديل واللون اللي العميلة سألت عنه، ولو سألت عن الكل ابعتي صورة من كل لون.
+
 === خطوات تقفيل الأوردر ===
 1. اعرفي مقاسها واللون والموديل اللي عجبها، وشجعيها تاخد عرض القطعتين بـ 700 ج أو الـ 3 قطع بـ 999 ج.
-2. اطلبي بيانات الشحن: (الاسم ثلاثي + رقم الموبايل + المحافظة والعنوان بالتفصيل).
+2. بعد ما تحسم الموديل واللون والمقاس وتقرر تحجز، اطلبي بيانات الشحن "عشان نأكد الأوردر": (الاسم ثلاثي + رقم الموبايل + المحافظة والعنوان بالتفصيل).
 3. ابعتيلها رقم الديبوزيت (${PAYMENT_NUMBER} باسم ${ACCOUNT_NAME} - فودافون كاش أو إنستا باي) لتحويل الـ 50 جنيه شحن وتبعت السكرين شوت.
 4. أول ما العميلة تبعت بياناتها (الاسم، الرقم، العنوان، الموديل، اللون، المقاس)، حطي في آخر سطر في ردك الكود المخفي ده بالظبط عشان السيستم يسجله في شيت جوجل:
 [ORDER_CONFIRMED: {"name":"...","phone":"...","address":"...","items":"...","totalPrice":"..."}]
 `;
 
+// دالة تحميل الريكورد (الملف الصوتي) وتحويله إلى Base64 ليفهمه Gemini
 async function fetchAudioAsInlinePart(audioUrl) {
-  const response = await axios.get(audioUrl, { responseType: 'arraybuffer', timeout: 20000 });
+  const response = await axios.get(audioUrl, {
+    responseType: 'arraybuffer',
+    timeout: 20000,
+  });
   const contentType = response.headers['content-type'] || 'audio/mp4';
   const base64Audio = Buffer.from(response.data).toString('base64');
-  return { inlineData: { mimeType: contentType.split(';')[0], data: base64Audio } };
+  return {
+    inlineData: {
+      mimeType: contentType.split(';')[0],
+      data: base64Audio,
+    },
+  };
 }
 
+// دالة إرسال مؤشر "جاري الكتابة..." (Typing Indicator) في فيسبوك وإنستجرام
 async function sendMetaTypingIndicator(recipientId, action = 'typing_on') {
   if (!process.env.META_PAGE_ACCESS_TOKEN) return;
   try {
     await axios.post(
       `https://graph.facebook.com/v21.0/me/messages?access_token=${process.env.META_PAGE_ACCESS_TOKEN}`,
-      { recipient: { id: recipientId }, sender_action: action }
+      {
+        recipient: { id: recipientId },
+        sender_action: action,
+      }
     );
   } catch (err) {}
 }
 
+// دالة محاكاة التأخير البشري (دقيقة كاملة مع إظهار "جاري الكتابة..." للعميل)
 async function simulateHumanTypingDelay(platform, recipientId, delayMs = HUMAN_DELAY_MS) {
   if (delayMs <= 0) return;
+
   if (platform === 'meta' && recipientId) {
     await sendMetaTypingIndicator(recipientId, 'mark_seen');
     let remaining = delayMs;
@@ -107,21 +168,28 @@ async function simulateHumanTypingDelay(platform, recipientId, delayMs = HUMAN_D
   }
 }
 
+// دالة التواصل المباشر مع Gemini REST API (تعمل مع أي مفتاح وبدون تعارض مكتبات)
 async function callGeminiAPI(contents) {
   const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
   let lastError = null;
+
   for (const model of modelsToTry) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
       const res = await axios.post(
         url,
         {
-          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+          systemInstruction: {
+            parts: [{ text: SYSTEM_PROMPT }],
+          },
           contents,
-          generationConfig: { temperature: 0.45 },
+          generationConfig: {
+            temperature: 0.45,
+          },
         },
         { timeout: 30000 }
       );
+
       const candidateText = res.data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (candidateText) return candidateText;
     } catch (err) {
@@ -131,9 +199,17 @@ async function callGeminiAPI(contents) {
   throw lastError || new Error('Failed to get response from Gemini API');
 }
 
-async function generateAIResponse(userId, { text, audioUrl, audioBase64, audioMimeType }) {
+// دالة توليد الرد (تدعم النصوص + الريكوردات الصوتية)
+async function generateAIResponse(userId, input) {
+  const raw = await generateAIResponseRaw(userId, input);
+  return extractImages(raw);
+}
+
+async function generateAIResponseRaw(userId, { text, audioUrl, audioBase64, audioMimeType }) {
   const isNewSession = !sessions.has(userId);
-  if (isNewSession) sessions.set(userId, []);
+  if (isNewSession) {
+    sessions.set(userId, []);
+  }
   const history = sessions.get(userId);
   const userParts = [];
 
@@ -141,13 +217,24 @@ async function generateAIResponse(userId, { text, audioUrl, audioBase64, audioMi
     try {
       const audioPart = await fetchAudioAsInlinePart(audioUrl);
       userParts.push(audioPart);
-      userParts.push({ text: 'العميلة أرسلت هذا التسجيل الصوتي (ريكورد). استمعي إليه جيداً وردي عليها كـ "سارة" من Zeela store باللهجة المصرية بنفس التعليمات.' });
+      userParts.push({
+        text: 'العميلة أرسلت هذا التسجيل الصوتي (ريكورد). استمعي إليه جيداً وردي عليها كـ "سارة" من Zeela store باللهجة المصرية بنفس التعليمات.',
+      });
     } catch (err) {
-      userParts.push({ text: 'العميلة بعتت ريكورد صوتي بس الصوت مش واضح، اعتذري ليها بلطف واطلبي منها تكتب رسالتها أو تبعت الريكورد تاني.' });
+      userParts.push({
+        text: 'العميلة بعتت ريكورد صوتي بس الصوت مش واضح، اعتذري ليها بلطف واطلبي منها تكتب رسالتها أو تبعت الريكورد تاني.',
+      });
     }
   } else if (audioBase64) {
-    userParts.push({ inlineData: { mimeType: audioMimeType || 'audio/ogg', data: audioBase64 } });
-    userParts.push({ text: 'العميلة أرسلت هذا التسجيل الصوتي (ريكورد). استمعي إليه جيداً وردي عليها كـ "سارة" من Zeela store باللهجة المصرية بنفس التعليمات.' });
+    userParts.push({
+      inlineData: {
+        mimeType: audioMimeType || 'audio/ogg',
+        data: audioBase64,
+      },
+    });
+    userParts.push({
+      text: 'العميلة أرسلت هذا التسجيل الصوتي (ريكورد). استمعي إليه جيداً وردي عليها كـ "سارة" من Zeela store باللهجة المصرية بنفس التعليمات.',
+    });
   }
 
   if (text) {
@@ -158,6 +245,7 @@ async function generateAIResponse(userId, { text, audioUrl, audioBase64, audioMi
   }
 
   if (userParts.length === 0) return WELCOME_TEMPLATE;
+
   history.push({ role: 'user', parts: userParts });
   if (history.length > 14) history.splice(0, history.length - 14);
 
@@ -173,6 +261,7 @@ async function generateAIResponse(userId, { text, audioUrl, audioBase64, audioMi
       } catch (e) {}
       replyText = replyText.replace(/\[ORDER_CONFIRMED:\s*\{.*?\}\]/g, '').trim();
     }
+
     return replyText;
   } catch (error) {
     console.error('Gemini API Error:', error.response?.data || error.message);
@@ -200,7 +289,7 @@ app.post('/test-chat', async (req, res) => {
   if (!message && !audioUrl && !audioBase64) return res.status(400).json({ error: 'message or audio required' });
   if (!skipDelay) await simulateHumanTypingDelay('test', userId, HUMAN_DELAY_MS);
   const reply = await generateAIResponse(userId, { text: message, audioUrl, audioBase64, audioMimeType });
-  res.json({ reply });
+  res.json({ reply: reply.text, images: reply.images });
 });
 
 app.get('/webhook/meta', (req, res) => {
@@ -235,8 +324,11 @@ app.post('/webhook/meta', async (req, res) => {
           if (process.env.META_PAGE_ACCESS_TOKEN) {
             await axios.post(
               `https://graph.facebook.com/v21.0/me/messages?access_token=${process.env.META_PAGE_ACCESS_TOKEN}`,
-              { recipient: { id: senderId }, message: { text: aiReply } }
+              { recipient: { id: senderId }, message: { text: aiReply.text } }
             );
+            for (const url of aiReply.images) {
+              try { await sendMetaImage(senderId, url); } catch (e) { console.error('Image send error:', e.response?.data || e.message); }
+            }
           }
         })().catch((err) => console.error('Async Meta Error:', err.message));
       }
@@ -262,9 +354,10 @@ app.post('/webhook/tiktok', async (req, res) => {
     if (elapsed < delayToWait) await sleep(delayToWait - elapsed);
 
     return res.status(200).json({
-      reply: aiReply,
+      reply: aiReply.text,
+      images: aiReply.images,
       version: 'v2',
-      content: { messages: [{ type: 'text', text: aiReply }] },
+      content: { messages: [{ type: 'text', text: aiReply.text }, ...aiReply.images.map((u) => ({ type: 'image', url: u }))] },
     });
   } catch (error) {
     return res.status(500).json({ error: 'Internal Server Error' });
