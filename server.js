@@ -1,14 +1,13 @@
 require('dotenv').config();
 const express = require('express');
 const axios = require('axios');
-const { GoogleGenAI } = require('@google/genai');
 
 const app = express();
 app.use(express.json({ limit: '25mb' }));
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const sessions = new Map();
 
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const PAYMENT_NUMBER = process.env.VODAFONE_CASH_NUMBER || '01017063247';
 const ACCOUNT_NAME = process.env.ACCOUNT_HOLDER_NAME || 'محمود م م م';
 const HUMAN_DELAY_MS = Number(process.env.HUMAN_DELAY_MS || 60000);
@@ -108,6 +107,30 @@ async function simulateHumanTypingDelay(platform, recipientId, delayMs = HUMAN_D
   }
 }
 
+async function callGeminiAPI(contents) {
+  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+  let lastError = null;
+  for (const model of modelsToTry) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+      const res = await axios.post(
+        url,
+        {
+          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+          contents,
+          generationConfig: { temperature: 0.45 },
+        },
+        { timeout: 30000 }
+      );
+      const candidateText = res.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (candidateText) return candidateText;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error('Failed to get response from Gemini API');
+}
+
 async function generateAIResponse(userId, { text, audioUrl, audioBase64, audioMimeType }) {
   const isNewSession = !sessions.has(userId);
   if (isNewSession) sessions.set(userId, []);
@@ -139,13 +162,7 @@ async function generateAIResponse(userId, { text, audioUrl, audioBase64, audioMi
   if (history.length > 14) history.splice(0, history.length - 14);
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: history,
-      config: { systemInstruction: SYSTEM_PROMPT, temperature: 0.45 },
-    });
-
-    let replyText = response.text || WELCOME_TEMPLATE;
+    let replyText = await callGeminiAPI(history);
     history.push({ role: 'model', parts: [{ text: replyText }] });
 
     const orderMatch = replyText.match(/\[ORDER_CONFIRMED:\s*(\{.*?\})\]/);
@@ -158,8 +175,10 @@ async function generateAIResponse(userId, { text, audioUrl, audioBase64, audioMi
     }
     return replyText;
   } catch (error) {
-    console.error('Gemini API Error:', error.message);
-    return isNewSession ? WELCOME_TEMPLATE : 'منورانا يا قمر في Zeela store 💗 ابعتيلنا الموديل واللون ومقاسك من 37 لـ 41 وهنأكد عليكي حالاً!';
+    console.error('Gemini API Error:', error.response?.data || error.message);
+    return isNewSession
+      ? WELCOME_TEMPLATE
+      : `${WELCOME_TEMPLATE}\n\nتنورينا يا قمر! ابعتيلنا الموديل واللون اللي عجبك ومقاسك من 37 لـ 41 وهنأكد عليكي فوراً 💗`;
   }
 }
 
