@@ -1,0 +1,15 @@
+{
+  "name": "egypt-sneakers-ai-bot",
+  "version": "1.0.0",
+  "description": "24/7 AI Sales Agent for Facebook, Instagram & TikTok DMs using Gemini AI",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@google/genai": "^0.1.2",
+    "axios": "^1.7.7",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.1"
+  }
+}
