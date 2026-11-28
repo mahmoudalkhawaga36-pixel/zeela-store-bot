@@ -30,9 +30,17 @@ function extractImages(reply) {
   return { text: cleaned, images };
 }
 
-async function sendMetaImage(recipientId, url) {
+function getMetaToken(objectType) {
+  if (objectType === 'instagram') {
+    return process.env.META_INSTA_ACCESS_TOKEN || process.env.META_PAGE_ACCESS_TOKEN;
+  }
+  return process.env.META_PAGE_ACCESS_TOKEN || process.env.META_INSTA_ACCESS_TOKEN;
+}
+
+async function sendMetaImage(recipientId, url, token) {
+  const accessToken = token || getMetaToken('page');
   await axios.post(
-    `https://graph.facebook.com/v21.0/me/messages?access_token=${process.env.META_PAGE_ACCESS_TOKEN}`,
+    `https://graph.facebook.com/v21.0/me/messages?access_token=${accessToken}`,
     { recipient: { id: recipientId }, message: { attachment: { type: 'image', payload: { url, is_reusable: true } } } }
   );
 }
@@ -138,11 +146,12 @@ async function fetchAudioAsInlinePart(audioUrl) {
 }
 
 // دالة إرسال مؤشر "جاري الكتابة..." (Typing Indicator) في فيسبوك وإنستجرام
-async function sendMetaTypingIndicator(recipientId, action = 'typing_on') {
-  if (!process.env.META_PAGE_ACCESS_TOKEN) return;
+async function sendMetaTypingIndicator(recipientId, action = 'typing_on', token) {
+  const accessToken = token || getMetaToken('page');
+  if (!accessToken) return;
   try {
     await axios.post(
-      `https://graph.facebook.com/v21.0/me/messages?access_token=${process.env.META_PAGE_ACCESS_TOKEN}`,
+      `https://graph.facebook.com/v21.0/me/messages?access_token=${accessToken}`,
       {
         recipient: { id: recipientId },
         sender_action: action,
@@ -152,19 +161,19 @@ async function sendMetaTypingIndicator(recipientId, action = 'typing_on') {
 }
 
 // دالة محاكاة التأخير البشري (دقيقة كاملة مع إظهار "جاري الكتابة..." للعميل)
-async function simulateHumanTypingDelay(platform, recipientId, delayMs = HUMAN_DELAY_MS) {
+async function simulateHumanTypingDelay(platform, recipientId, delayMs = HUMAN_DELAY_MS, token) {
   if (delayMs <= 0) return;
 
   if (platform === 'meta' && recipientId) {
-    await sendMetaTypingIndicator(recipientId, 'mark_seen');
+    await sendMetaTypingIndicator(recipientId, 'mark_seen', token);
     let remaining = delayMs;
     while (remaining > 0) {
-      await sendMetaTypingIndicator(recipientId, 'typing_on');
+      await sendMetaTypingIndicator(recipientId, 'typing_on', token);
       const step = Math.min(remaining, 18000);
       await sleep(step);
       remaining -= step;
     }
-    await sendMetaTypingIndicator(recipientId, 'typing_off');
+    await sendMetaTypingIndicator(recipientId, 'typing_off', token);
   } else {
     await sleep(delayMs);
   }
@@ -316,23 +325,24 @@ app.post('/webhook/meta', async (req, res) => {
         if (audioAttachment?.payload?.url) audioUrl = audioAttachment.payload.url;
       }
       if (userText || audioUrl) {
+        const activeToken = getMetaToken(body.object);
         (async () => {
           const startTime = Date.now();
-          const aiReplyPromise = generateAIResponse(`meta_${senderId}`, { text: userText, audioUrl });
-          await simulateHumanTypingDelay('meta', senderId, HUMAN_DELAY_MS);
+          const aiReplyPromise = generateAIResponse(`${body.object}_${senderId}`, { text: userText, audioUrl });
+          await simulateHumanTypingDelay('meta', senderId, HUMAN_DELAY_MS, activeToken);
           const aiReply = await aiReplyPromise;
           const elapsed = Date.now() - startTime;
           if (elapsed < HUMAN_DELAY_MS) await sleep(HUMAN_DELAY_MS - elapsed);
-          if (process.env.META_PAGE_ACCESS_TOKEN) {
+          if (activeToken) {
             await axios.post(
-              `https://graph.facebook.com/v21.0/me/messages?access_token=${process.env.META_PAGE_ACCESS_TOKEN}`,
+              `https://graph.facebook.com/v21.0/me/messages?access_token=${activeToken}`,
               { recipient: { id: senderId }, message: { text: aiReply.text } }
             );
             for (const url of aiReply.images) {
-              try { await sendMetaImage(senderId, url); } catch (e) { console.error('Image send error:', e.response?.data || e.message); }
+              try { await sendMetaImage(senderId, url, activeToken); } catch (e) { console.error('Image send error:', e.response?.data || e.message); }
             }
           }
-        })().catch((err) => console.error('Async Meta Error:', err.message));
+        })().catch((err) => console.error('Async Meta Error:', err.response?.data || err.message));
       }
     }
   } else {
