@@ -179,8 +179,86 @@ async function simulateHumanTypingDelay(platform, recipientId, delayMs = HUMAN_D
   }
 }
 
-// دالة التواصل المباشر مع Gemini REST API (تعمل مع أي مفتاح وبدون تعارض مكتبات)
-async function callGeminiAPI(contents) {
+// دالة ذكية احتياطية للرد باللهجة المصرية وإرسال الصور وتقفيل الأوردر في حال تعذر اتصال مفتاح Gemini
+function smartEgyptianSalesFallback(history, isNewSession) {
+  const lastUserMsg = (history[history.length - 1]?.parts?.map((p) => p.text || '').join(' ') || '').toLowerCase();
+  const cleanMsg = lastUserMsg.replace(/^\(هذه أول رسالة.*?\):\s*/s, '').trim();
+
+  // فحص إذا كانت العميلة أرسلت بيانات أوردر (رقم موبايل مصري 01xxxxxxxxx + عنوان/مقاس)
+  const phoneMatch = cleanMsg.match(/01[0125]\d{8}/);
+  if (phoneMatch && cleanMsg.length > 20) {
+    const phone = phoneMatch[0];
+    return `تم تسجيل بياناتك يا قمر عيوني ليكي 💗✨
+كده فاضل خطوة واحدة بس لتأكيد خروج الأوردر:
+تحويل 50 جنيه (مصاريف الشحن كديبوزيت جدية حجز) على:
+📱 فودافون كاش أو إنستا باي (InstaPay): ${PAYMENT_NUMBER}
+👤 باسم: ${ACCOUNT_NAME}
+وابعتيلنا سكرين شوت التحويل هنا في الشات وهنطلعلك الأوردر فوراً خلال 2 لـ 4 أيام لحد باب البيت (ومتاح معاينة الكوتشي قبل الاستلام 💗)
+[ORDER_CONFIRMED: {"name":"عميلة ميتا","phone":"${phone}","address":${JSON.stringify(cleanMsg)},"items":${JSON.stringify(cleanMsg)},"totalPrice":"حسب العرض + 50 شحن"}]`;
+  }
+
+  let bodyReply = '';
+  let imageTag = '';
+
+  const asksPhotos = /صور|صوره|صورة|اشوف|أشوف|شكل|طبيعه|طبيعة|فيديو|الوان|ألوان|موديل/.test(cleanMsg);
+  const asksSamba = /سامبا|فلات|بيج|عسلي|samba/.test(cleanMsg);
+  const asksChunky = /شانكي|نبيتي|برجندي|رصاصي|عالي|سبورت|chunky/.test(cleanMsg);
+  const asksPrice = /بكام|بكم|سعر|اسعار|أسعار|عرض|عروض|\bhm\b|how much|price|تفاصيل/.test(cleanMsg);
+  const asksShipping = /شحن|توصيل|ديبوزيت|فودافون|انستا|إنستا|دفع|حجز|احجز|اوردر|أوردر|اطلب/.test(cleanMsg);
+  const asksSize = /مقاس|37|38|39|40|41|قالب|تلبيس/.test(cleanMsg);
+
+  if (asksPhotos) {
+    if (asksSamba && !asksChunky) {
+      imageTag = '\n[SEND_IMAGES: samba-beige-1, samba-black-1]';
+      bodyReply = `عيوني ليكي يا قمر، دي صور كوتشي سامبا فلات على الطبيعة باللونين (الأبيض×بيج والأبيض×أسود بنعل عسلي) 💗✨\nالمقاسات متاحة من 37 لـ 41 والقالب مظبوط تماماً!\nتحبي نحجزلك أنهي لون ومقاسك كام؟`;
+    } else if (asksChunky && !asksSamba) {
+      imageTag = '\n[SEND_IMAGES: chunky-burgundy-1, chunky-black-1, chunky-burgundy-2]';
+      bodyReply = `عيوني ليكي يا قمر، دي صور كوتشي شانكي سبورت النعل العالي على الطبيعة باللونين (البرجندي×رصاصي والأسود×رصاصي) 💗✨\nمريح جداً في المشي والجامعة ومقاساته من 37 لـ 41!\nعجبك أنهي لون فيهم ومقاسك كام؟`;
+    } else {
+      imageTag = '\n[SEND_IMAGES: samba-beige-1, samba-black-1, chunky-burgundy-1]';
+      bodyReply = `عيوني ليكي يا قمر 💗 دي صور الموديلات المتاحة عندنا على الطبيعة:\n1️⃣ كوتشي سامبا فلات نعل عسلي (أبيض×بيج و أبيض×أسود)\n2️⃣ كوتشي شانكي سبورت نعل عالي (برجندي×رصاصي و أسود×رصاصي)\nكلهم متاحين مقاسات من 37 لـ 41 والقالب مظبوط تماماً ✨\nقوليلي عجبك أنهي موديل ولون ومقاسك كام؟`;
+    }
+  }
+
+  if (asksPrice) {
+    const priceText = `أسعار وعروض البلاك فرايداي في Zeela store 🔥💗:
+• القطعة الواحدة: 400 جنيه (+ 50 ج شحن = 450 ج)
+• عرض القطعتين (توفير 100 ج): 700 جنيه بدل 800 ج (+ 50 ج شحن = 750 ج)
+• عرض الـ 3 قطع الأقوى: 999 جنيه بس بدل 1200 ج (+ 50 ج شحن = 1049 ج)
+(تقدري تختاري أي موديلات وأي ألوان ومقاسات من 37 لـ 41، ومتاح معاينة قبل الاستلام 💗)`;
+    bodyReply = bodyReply ? `${bodyReply}\n\n${priceText}` : priceText;
+    if (!imageTag) {
+      imageTag = '\n[SEND_IMAGES: samba-beige-1, samba-black-1, chunky-burgundy-1]';
+    }
+  }
+
+  if (asksShipping) {
+    const shipText = `تفاصيل الشحن والحجز يا جميلة 🚚💗:
+• الشحن 50 جنيه فقط لأي مكان في مصر (التوصيل خلال 2 لـ 4 أيام عمل لحد باب البيت).
+• متاح معاينة الكوتشي قبل الاستلام مع المندوب، واستبدال أو استرجاع لو فيه أي عيب.
+• لتأكيد الأوردر: بيتم تحويل الـ 50 جنيه (مصاريف الشحن) ديبوزيت على فودافون كاش أو إنستا باي على رقم: ${PAYMENT_NUMBER} (باسم: ${ACCOUNT_NAME}) وباقي المبلغ عند الاستلام بعد المعاينة.
+ابعتيلي (الاسم ثلاثي + رقم الموبايل + العنوان بالتفصيل + الموديل واللون والمقاس) عشان نأكد الأوردر فوراً! ✨`;
+    bodyReply = bodyReply ? `${bodyReply}\n\n${shipText}` : shipText;
+  }
+
+  if (asksSize && !bodyReply) {
+    bodyReply = `المقاسات المتاحة من 37 لـ 41 كلها موجودة يا قمر (37، 38، 39، 40، 41) والقالب بتاعنا مظبوط تماماً، يعني تطلبي مقاسك العادي اللي بتلبسيه وأنتي مطمنة 💗\nوكمان متاح معاينة قبل الاستلام! تحبي تشوفي صور الموديلات والأسعار؟ ✨`;
+    imageTag = '\n[SEND_IMAGES: samba-beige-1, chunky-burgundy-1]';
+  }
+
+  if (!bodyReply) {
+    bodyReply = `منورانا يا قمر في Zeela store 💗✨\nمتاح عندنا كوتشي سامبا فلات (أسود وبيج) وكوتشي شانكي سبورت (برجندي وأسود) بمقاسات من 37 لـ 41، والقطعة بـ 400 ج والقطعتين بـ 700 ج والـ 3 قطع بـ 999 ج (+ 50 ج شحن لأي مكان في مصر).\nتحبي تشوفي صور أنهي موديل ومقاسك كام؟`;
+    imageTag = '\n[SEND_IMAGES: samba-beige-1, samba-black-1, chunky-burgundy-1]';
+  }
+
+  if (isNewSession) {
+    return `${WELCOME_TEMPLATE}\n\n${bodyReply}${imageTag}`;
+  }
+  return `${bodyReply}${imageTag}`;
+}
+
+// دالة التواصل المباشر مع Gemini REST API (مع نظام احتياطي ذكي)
+async function callGeminiAPI(contents, isNewSession = false) {
   const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
   let lastError = null;
 
@@ -198,7 +276,7 @@ async function callGeminiAPI(contents) {
             temperature: 0.45,
           },
         },
-        { timeout: 30000 }
+        { timeout: 25000 }
       );
 
       const candidateText = res.data?.candidates?.[0]?.content?.parts?.[0]?.text;
@@ -207,7 +285,8 @@ async function callGeminiAPI(contents) {
       lastError = err;
     }
   }
-  throw lastError || new Error('Failed to get response from Gemini API');
+  console.warn('Using smart Egyptian sales fallback because Gemini API returned:', lastError?.response?.data?.error?.message || lastError?.message);
+  return smartEgyptianSalesFallback(contents, isNewSession);
 }
 
 // دالة توليد الرد (تدعم النصوص + الريكوردات الصوتية)
@@ -261,7 +340,7 @@ async function generateAIResponseRaw(userId, { text, audioUrl, audioBase64, audi
   if (history.length > 14) history.splice(0, history.length - 14);
 
   try {
-    let replyText = await callGeminiAPI(history);
+    let replyText = await callGeminiAPI(history, isNewSession);
     history.push({ role: 'model', parts: [{ text: replyText }] });
 
     const orderMatch = replyText.match(/\[ORDER_CONFIRMED:\s*(\{.*?\})\]/);
@@ -304,14 +383,18 @@ app.post('/test-chat', async (req, res) => {
 });
 
 app.get('/webhook/meta', (req, res) => {
+  console.log('GET /webhook/meta verification request:', req.query);
   if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === process.env.META_VERIFY_TOKEN) {
+    console.log('Meta Webhook Verified Successfully!');
     return res.status(200).send(req.query['hub.challenge']);
   }
+  console.warn('Meta Webhook Verification Failed - token mismatch');
   return res.sendStatus(403);
 });
 
 app.post('/webhook/meta', async (req, res) => {
   const body = req.body;
+  console.log('POST /webhook/meta received object:', body?.object, JSON.stringify(body).slice(0, 500));
   if (body.object === 'page' || body.object === 'instagram') {
     res.status(200).send('EVENT_RECEIVED');
     for (const entry of body.entry || []) {
@@ -381,4 +464,25 @@ app.get('/', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Zeela Store AI Server running on port ${PORT}`));
+app.listen(PORT, async () => {
+  console.log(`Zeela Store AI Server running on port ${PORT}`);
+  // تفعيل اشتراك الصفحة في Webhooks تلقائياً وفحص التوكنات عند بدء التشغيل
+  for (const [label, token] of [
+    ['META_PAGE_ACCESS_TOKEN', process.env.META_PAGE_ACCESS_TOKEN],
+    ['META_INSTA_ACCESS_TOKEN', process.env.META_INSTA_ACCESS_TOKEN],
+  ]) {
+    if (!token || token.startsWith('your_')) continue;
+    try {
+      const meRes = await axios.get(`https://graph.facebook.com/v21.0/me?fields=id,name&access_token=${token}`);
+      console.log(`[${label}] Connected to Meta Page:`, meRes.data);
+      const subRes = await axios.post(
+        `https://graph.facebook.com/v21.0/me/subscribed_apps`,
+        { subscribed_fields: ['messages', 'messaging_postbacks'] },
+        { params: { access_token: token } }
+      );
+      console.log(`[${label}] Auto-subscribed page to webhooks:`, subRes.data);
+    } catch (err) {
+      console.error(`[${label}] Startup check/subscribe error:`, err.response?.data || err.message);
+    }
+  }
+});
